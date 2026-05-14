@@ -4,6 +4,7 @@ defmodule SymphonyElixir.ExtensionsTest do
   import Phoenix.ConnTest
   import Phoenix.LiveViewTest
 
+  alias SymphonyElixir.GitHubProjects.Adapter, as: GitHubProjectsAdapter
   alias SymphonyElixir.Linear.Adapter
   alias SymphonyElixir.Tracker.Memory
 
@@ -36,6 +37,33 @@ defmodule SymphonyElixir.ExtensionsTest do
         _ ->
           Process.get({__MODULE__, :graphql_result})
       end
+    end
+  end
+
+  defmodule FakeGitHubProjectsClient do
+    def fetch_candidate_issues do
+      send(self(), :github_fetch_candidate_issues_called)
+      {:ok, [:github_candidate]}
+    end
+
+    def fetch_issues_by_states(states) do
+      send(self(), {:github_fetch_issues_by_states_called, states})
+      {:ok, states}
+    end
+
+    def fetch_issue_states_by_ids(issue_ids) do
+      send(self(), {:github_fetch_issue_states_by_ids_called, issue_ids})
+      {:ok, issue_ids}
+    end
+
+    def add_issue_comment(issue_id, body) do
+      send(self(), {:github_add_issue_comment_called, issue_id, body})
+      Process.get({__MODULE__, :comment_result}, :ok)
+    end
+
+    def update_issue_status(issue_id, state_name) do
+      send(self(), {:github_update_issue_status_called, issue_id, state_name})
+      Process.get({__MODULE__, :state_result}, :ok)
     end
   end
 
@@ -79,12 +107,19 @@ defmodule SymphonyElixir.ExtensionsTest do
 
   setup do
     linear_client_module = Application.get_env(:symphony_elixir, :linear_client_module)
+    github_client_module = Application.get_env(:symphony_elixir, :github_projects_client_module)
 
     on_exit(fn ->
       if is_nil(linear_client_module) do
         Application.delete_env(:symphony_elixir, :linear_client_module)
       else
         Application.put_env(:symphony_elixir, :linear_client_module, linear_client_module)
+      end
+
+      if is_nil(github_client_module) do
+        Application.delete_env(:symphony_elixir, :github_projects_client_module)
+      else
+        Application.put_env(:symphony_elixir, :github_projects_client_module, github_client_module)
       end
     end)
 
@@ -203,6 +238,78 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear")
     assert SymphonyElixir.Tracker.adapter() == Adapter
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "github_projects",
+      tracker_api_token: "github-token",
+      tracker_project_slug: nil,
+      tracker_owner: "TSUQREA",
+      tracker_repo: "trac",
+      tracker_project_number: 7,
+      tracker_active_states: ["Todo", "In Progress"],
+      tracker_terminal_states: ["Done"]
+    )
+
+    assert Config.settings!().tracker.kind == "github_projects"
+    assert SymphonyElixir.Tracker.adapter() == GitHubProjectsAdapter
+  end
+
+  test "github projects config validates required fields" do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "github_projects",
+      tracker_api_token: "github-token",
+      tracker_project_slug: nil,
+      tracker_owner: "TSUQREA",
+      tracker_repo: "trac",
+      tracker_project_number: 7,
+      tracker_active_states: ["Todo"],
+      tracker_terminal_states: ["Done"]
+    )
+
+    settings = Config.settings!()
+    assert settings.tracker.owner == "TSUQREA"
+    assert settings.tracker.repo == "trac"
+    assert settings.tracker.project_owner == "TSUQREA"
+    assert settings.tracker.project_owner_type == "organization"
+    assert settings.tracker.project_number == 7
+    assert settings.tracker.status_field == "Status"
+    assert :ok = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "github_projects",
+      tracker_api_token: "github-token",
+      tracker_project_slug: nil,
+      tracker_owner: "TSUQREA",
+      tracker_repo: nil,
+      tracker_project_number: 7
+    )
+
+    assert {:error, :missing_github_repo} = Config.validate!()
+  end
+
+  test "github projects adapter delegates reads and mutations" do
+    Application.put_env(:symphony_elixir, :github_projects_client_module, FakeGitHubProjectsClient)
+
+    assert {:ok, [:github_candidate]} = GitHubProjectsAdapter.fetch_candidate_issues()
+    assert_receive :github_fetch_candidate_issues_called
+
+    assert {:ok, ["Todo"]} = GitHubProjectsAdapter.fetch_issues_by_states(["Todo"])
+    assert_receive {:github_fetch_issues_by_states_called, ["Todo"]}
+
+    assert {:ok, ["I_kwDO"]} = GitHubProjectsAdapter.fetch_issue_states_by_ids(["I_kwDO"])
+    assert_receive {:github_fetch_issue_states_by_ids_called, ["I_kwDO"]}
+
+    assert :ok = GitHubProjectsAdapter.create_comment("I_kwDO", "hello")
+    assert_receive {:github_add_issue_comment_called, "I_kwDO", "hello"}
+
+    assert :ok = GitHubProjectsAdapter.update_issue_state("I_kwDO", "Human Review")
+    assert_receive {:github_update_issue_status_called, "I_kwDO", "Human Review"}
+
+    Process.put({FakeGitHubProjectsClient, :comment_result}, {:error, :boom})
+    assert {:error, :boom} = GitHubProjectsAdapter.create_comment("I_kwDO", "boom")
+
+    Process.put({FakeGitHubProjectsClient, :state_result}, {:error, :missing_status_option})
+    assert {:error, :missing_status_option} = GitHubProjectsAdapter.update_issue_state("I_kwDO", "Missing")
   end
 
   test "linear adapter delegates reads and validates mutation responses" do

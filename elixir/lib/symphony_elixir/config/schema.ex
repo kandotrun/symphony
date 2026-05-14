@@ -49,6 +49,12 @@ defmodule SymphonyElixir.Config.Schema do
       field(:endpoint, :string, default: "https://api.linear.app/graphql")
       field(:api_key, :string)
       field(:project_slug, :string)
+      field(:owner, :string)
+      field(:repo, :string)
+      field(:project_number, :integer)
+      field(:project_owner, :string)
+      field(:project_owner_type, :string)
+      field(:status_field, :string, default: "Status")
       field(:assignee, :string)
       field(:active_states, {:array, :string}, default: ["Todo", "In Progress"])
       field(:terminal_states, {:array, :string}, default: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"])
@@ -59,7 +65,21 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:kind, :endpoint, :api_key, :project_slug, :assignee, :active_states, :terminal_states],
+        [
+          :kind,
+          :endpoint,
+          :api_key,
+          :project_slug,
+          :owner,
+          :repo,
+          :project_number,
+          :project_owner,
+          :project_owner_type,
+          :status_field,
+          :assignee,
+          :active_states,
+          :terminal_states
+        ],
         empty_values: []
       )
     end
@@ -368,8 +388,10 @@ defmodule SymphonyElixir.Config.Schema do
   defp finalize_settings(settings) do
     tracker = %{
       settings.tracker
-      | api_key: resolve_secret_setting(settings.tracker.api_key, System.get_env("LINEAR_API_KEY")),
-        assignee: resolve_secret_setting(settings.tracker.assignee, System.get_env("LINEAR_ASSIGNEE"))
+      | api_key: resolve_tracker_api_key(settings.tracker),
+        assignee: resolve_secret_setting(settings.tracker.assignee, System.get_env("LINEAR_ASSIGNEE")),
+        project_owner: default_project_owner(settings.tracker),
+        project_owner_type: default_project_owner_type(settings.tracker.project_owner_type)
     }
 
     workspace = %{
@@ -478,6 +500,21 @@ defmodule SymphonyElixir.Config.Schema do
   end
 
   defp normalize_secret_value(_value), do: nil
+
+  defp resolve_tracker_api_key(%{kind: "github_projects", api_key: api_key}) do
+    resolve_secret_setting(api_key, System.get_env("GITHUB_TOKEN"))
+  end
+
+  defp resolve_tracker_api_key(%{api_key: api_key}) do
+    resolve_secret_setting(api_key, System.get_env("LINEAR_API_KEY"))
+  end
+
+  defp default_project_owner(%{project_owner: owner}) when is_binary(owner) and owner != "", do: owner
+  defp default_project_owner(%{owner: owner}), do: owner
+
+  defp default_project_owner_type("user"), do: "user"
+  defp default_project_owner_type("organization"), do: "organization"
+  defp default_project_owner_type(_type), do: "organization"
 
   defp default_turn_sandbox_policy(workspace) do
     %{

@@ -13,18 +13,20 @@ This directory contains the current Elixir/OTP implementation of Symphony, based
 
 ## How it works
 
-1. Polls Linear for candidate work
+1. Polls the configured tracker (Linear or GitHub Projects v2) for candidate work
 2. Creates a workspace per issue
 3. Launches Codex in [App Server mode](https://developers.openai.com/codex/app-server/) inside the
    workspace
-4. Sends a workflow prompt to Codex
+4. Exposes the issue and workflow instructions to Codex
 5. Keeps Codex working on the issue until the work is done
 
-During app-server sessions, Symphony also serves a client-side `linear_graphql` tool so that repo
-skills can make raw Linear GraphQL calls.
+During app-server sessions with Linear, Symphony also serves a client-side `linear_graphql` tool so
+that repo skills can make raw Linear GraphQL calls. GitHub Projects workflows should use ordinary
+GitHub tools such as `gh` or repository MCP/tools from the Codex session.
 
-If a claimed issue moves to a terminal state (`Done`, `Closed`, `Cancelled`, or `Duplicate`),
-Symphony stops the active agent for that issue and cleans up matching workspaces.
+If a claimed issue moves to a configured terminal state (`Done`, `Closed`, `Cancelled`, or
+`Duplicate` by default), Symphony stops the active agent for that issue and cleans up matching
+workspaces.
 
 ## How to use it
 
@@ -83,7 +85,7 @@ Optional flags:
 The `WORKFLOW.md` file uses YAML front matter for configuration, plus a Markdown body used as the
 Codex session prompt.
 
-Minimal example:
+Minimal Linear example:
 
 ```md
 ---
@@ -107,6 +109,39 @@ You are working on a Linear issue {{ issue.identifier }}.
 Title: {{ issue.title }} Body: {{ issue.description }}
 ```
 
+Minimal GitHub Projects v2 example:
+
+```md
+---
+tracker:
+  kind: github_projects
+  api_key: $GITHUB_TOKEN
+  owner: your-org
+  repo: your-repo
+  project_owner: your-org
+  project_owner_type: organization
+  project_number: 7
+  status_field: Status
+  active_states: ["Todo", "In Progress", "Rework"]
+  terminal_states: ["Done"]
+workspace:
+  root: ~/code/workspaces
+hooks:
+  after_create: |
+    git clone git@github.com:your-org/your-repo.git .
+agent:
+  max_concurrent_agents: 1
+  max_turns: 20
+codex:
+  command: codex app-server
+---
+
+You are working on GitHub issue {{ issue.identifier }} from the project board.
+
+Title: {{ issue.title }}
+Body: {{ issue.description }}
+```
+
 Notes:
 
 - If a value is missing, defaults are used.
@@ -127,7 +162,12 @@ Notes:
   `git clone ... .` there, along with any other setup commands you need.
 - If a hook needs `mise exec` inside a freshly cloned workspace, trust the repo config and fetch
   the project dependencies in `hooks.after_create` before invoking `mise` later from other hooks.
-- `tracker.api_key` reads from `LINEAR_API_KEY` when unset or when value is `$LINEAR_API_KEY`.
+- `tracker.api_key` reads from `LINEAR_API_KEY` for Linear or `GITHUB_TOKEN` for GitHub Projects
+  when unset or when value is `$LINEAR_API_KEY` / `$GITHUB_TOKEN`.
+- For GitHub Projects v2, `owner` and `repo` identify the repository whose issues Symphony should
+  run; `project_owner`, `project_owner_type`, and `project_number` identify the project board;
+  `status_field` defaults to `Status`. The token needs repository issue read/write access plus
+  Projects v2 read/write access.
 - For path values, `~` is expanded to the home directory.
 - For env-backed path values, use `$VAR`. `workspace.root` resolves `$VAR` before path handling,
   while `codex.command` stays a shell command string and any `$VAR` expansion there happens in the
